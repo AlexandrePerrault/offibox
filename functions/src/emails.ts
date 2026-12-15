@@ -1,5 +1,5 @@
 /**
- * Envoi d'emails Offibox (no-reply@offibox.fr)
+ * Envoi d'emails Offibox (contact@offibox.fr)
  *
  * Option 1 - Extension Firebase "Trigger Email from Firestore" :
  *   Installez l'extension, configurez SMTP. Les docs créés dans `mail`
@@ -15,6 +15,38 @@ import { onCall, onRequest, HttpsError } from "firebase-functions/v2/https";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import * as nodemailer from "nodemailer";
+import {
+  adhesionFormPdf,
+  adhesionFormPlainText,
+  adhesionFormSubject,
+  ADHESION_FORM_RECIPIENT,
+  AdhesionFormError,
+  parseAdhesionForm,
+} from "./adhesion_form";
+import {
+  composeClientSender,
+  defaultOffiboxFromHeader,
+  OFFIBOX_MAILBOX,
+  smtpFailureMessage,
+} from "./compose_from";
+import {
+  EmailAttachmentError,
+  nodemailerAttachmentsOrThrow,
+  parseEmailAttachments,
+  unwrapEmailHttpData,
+  type ParsedEmailAttachment,
+} from "./email_attachments";
+import {
+  EmailPayloadError,
+  buildComposeEmailContent,
+  buildContactEmailPayload,
+  buildForgotApiKeyEmail,
+  buildIdeasEmailPayload,
+  canSendForgotApiKeyEmail,
+  clientSenderEmailFromInput,
+  normalizeAccountEmail,
+  type ContactEmailInput,
+} from "./email_payloads";
 
 /** Secrets SMTP (Firebase Secret Manager). Préfixe OFFIBOX_ pour éviter conflit avec d’éventuelles env vars SMTP_* sur Cloud Run. */
 const smtpHost = defineSecret("OFFIBOX_SMTP_HOST");
@@ -23,18 +55,21 @@ const smtpPass = defineSecret("OFFIBOX_SMTP_PASS");
 
 const emailSecrets = [smtpHost, smtpUser, smtpPass];
 
-/** Options runtime 2nd gen : RAM limitée + timeout court = moins cher. Pas de 1GB pour un email. */
+/** Options runtime 2nd gen — compose + PJ : un peu plus de RAM / temps. */
 const runOpts = { memory: "256MiB" as const, timeoutSeconds: 30 };
+const composeEmailRunOpts = { memory: "512MiB" as const, timeoutSeconds: 60 };
 
-const FROM_EMAIL = "no-reply@offibox.fr";
-const FROM_NAME = "Offibox";
+// Mails système (bienvenue, essai, vérif, MDP) : From = Offibox <contact@offibox.fr>.
+// Mails composés, Id Box, Contact : From = Offibox, Reply-To = pharmacie (Mon compte).
+const FROM_EMAIL = OFFIBOX_MAILBOX;
 
 /** Crée un doc dans la collection mail pour l'extension Trigger Email */
 function createMailDoc(
   to: string,
   subject: string,
   text: string,
-  html?: string
+  html?: string,
+  headerFrom?: string
 ) {
   return admin.firestore().collection("mail").add({
     to,
@@ -43,7 +78,7 @@ function createMailDoc(
       text,
       html: html || text.replace(/\n/g, "<br>"),
     },
-    from: `${FROM_NAME} <${FROM_EMAIL}>`,
+    from: headerFrom?.trim() || defaultOffiboxFromHeader(),
   });
 }
 
@@ -61,14 +96,26 @@ async function sendWithNodemailer(
   subject: string,
   text: string,
   html: string | undefined,
-  config?: SmtpConfig | null
+  config?: SmtpConfig | null,
+  replyTo?: string,
+  attachments?: ParsedEmailAttachment[],
+  headerFrom?: string
 ): Promise<boolean> {
   const host = config?.host ?? process.env.OFFIBOX_SMTP_HOST ?? process.env.SMTP_HOST;
   const user = config?.user ?? process.env.OFFIBOX_SMTP_USER ?? process.env.SMTP_USER;
   const pass = config?.pass ?? process.env.OFFIBOX_SMTP_PASS ?? process.env.SMTP_PASS;
   const configured = !!(host && user && pass);
-  console.log(`[sendEmail] SMTP configuré: ${configured} (host=${!!host}, user=${!!user}, pass=${!!pass})`);
+  const mailAttachments = nodemailerAttachmentsOrThrow(attachments);
+  console.log(
+    `[sendEmail] SMTP configuré: ${configured} (host=${!!host}, user=${!!user}, pass=${!!pass}, pj=${mailAttachments.length})`
+  );
   if (!host || !user || !pass) return false;
+  if ((attachments?.length ?? 0) > 0 && mailAttachments.length === 0) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Envoi avec pièce jointe indisponible (SMTP non configuré)."
+    );
+  }
 
   const port = config?.port ?? parseInt(process.env.SMTP_PORT || "587", 10);
   const secure = config?.secure ?? process.env.SMTP_SECURE === "true";
@@ -78,14 +125,26 @@ async function sendWithNodemailer(
     port,
     secure,
     auth: { user, pass },
+    // Défauts Nodemailer trop longs (2–10 min) vs timeout Cloud Function 60 s.
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 45_000,
   });
 
+  const visibleFrom = headerFrom?.trim() || defaultOffiboxFromHeader();
   await transporter.sendMail({
-    from: `${FROM_NAME} <${FROM_EMAIL}>`,
+    from: visibleFrom,
+    // MAIL FROM + From = boîte SMTP Offibox (SPF/DKIM). Reply-To = pharmacie.
+    envelope: {
+      from: FROM_EMAIL,
+      to,
+    },
     to,
+    replyTo: replyTo?.trim() || undefined,
     subject,
     text,
     html: html || undefined,
+    attachments: mailAttachments.length > 0 ? mailAttachments : undefined,
   });
   return true;
 }
@@ -98,14 +157,44 @@ async function sendEmail(
   subject: string,
   text: string,
   html?: string,
-  smtpConfig?: SmtpConfig | null
+  smtpConfig?: SmtpConfig | null,
+  replyTo?: string,
+  attachments?: ParsedEmailAttachment[],
+  headerFrom?: string
 ): Promise<"smtp" | "firestore"> {
-  const sent = await sendWithNodemailer(to, subject, text, html, smtpConfig);
+  const hasAttachments = (attachments?.length ?? 0) > 0;
+  let sent: boolean;
+  try {
+    sent = await sendWithNodemailer(
+      to,
+      subject,
+      text,
+      html,
+      smtpConfig,
+      replyTo,
+      attachments,
+      headerFrom
+    );
+  } catch (err) {
+    if (err instanceof EmailAttachmentError) {
+      throw new HttpsError("failed-precondition", err.message);
+    }
+    if (err instanceof HttpsError) throw err;
+    console.error("[sendEmail] SMTP error", err);
+    throw new HttpsError("unavailable", smtpFailureMessage(err));
+  }
   if (sent) {
-    console.log(`[sendEmail] Envoyé via SMTP vers ${to}`);
+    console.log(`[sendEmail] Envoyé via SMTP vers ${to} (pj=${attachments?.length ?? 0})`);
     return "smtp";
   }
-  await createMailDoc(to, subject, text, html);
+  // Firestore Trigger Email ne serialise pas les Buffer : ne jamais « réussir » sans PJ.
+  if (hasAttachments) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Envoi avec pièce jointe indisponible (SMTP non configuré)."
+    );
+  }
+  await createMailDoc(to, subject, text, html, headerFrom);
   console.log(`[sendEmail] Doc créé dans mail/ vers ${to} (envoi par extension Trigger Email si configurée)`);
   return "firestore";
 }
@@ -130,7 +219,184 @@ function getSmtpConfigFromSecrets(): SmtpConfig | null {
 }
 
 const IDEAS_RECIPIENT = "contact@offibox.fr";
-const IDEAS_SUBJECT = "Boîte à idées";
+
+function ideasEmailPayload(
+  message: string,
+  contactEmail: string,
+  requestedSubject?: string
+) {
+  try {
+    return buildIdeasEmailPayload(message, contactEmail, requestedSubject);
+  } catch (err) {
+    if (err instanceof EmailPayloadError) {
+      throw new HttpsError("invalid-argument", err.message);
+    }
+    throw err;
+  }
+}
+
+function contactEmailPayload(data: ContactEmailInput) {
+  try {
+    return buildContactEmailPayload(data);
+  } catch (err) {
+    if (err instanceof EmailPayloadError) {
+      throw new HttpsError("invalid-argument", err.message);
+    }
+    throw err;
+  }
+}
+
+type ComposeAttachmentInput = {
+  filename?: string;
+  contentBase64?: string;
+  mimeType?: string;
+};
+
+function parseAttachments(raw: unknown): ParsedEmailAttachment[] {
+  try {
+    return parseEmailAttachments(raw);
+  } catch (err) {
+    if (err instanceof EmailAttachmentError) {
+      throw new HttpsError("invalid-argument", err.message);
+    }
+    throw err;
+  }
+}
+
+function buildComposeEmailPayload(data: {
+  to?: string;
+  fromEmail?: string;
+  fromName?: string;
+  subject?: string;
+  message?: string;
+  body?: string;
+  html?: string;
+  attachments?: ComposeAttachmentInput[];
+}) {
+  let content;
+  try {
+    content = buildComposeEmailContent(data);
+  } catch (err) {
+    if (err instanceof EmailPayloadError) {
+      throw new HttpsError("invalid-argument", err.message);
+    }
+    throw err;
+  }
+  const attachments = parseAttachments(data.attachments);
+  const sender = composeClientSender(content.fromEmail, content.fromName);
+  return {
+    to: content.to,
+    subject: content.subject,
+    text: content.text,
+    html: content.html,
+    from: sender.from,
+    replyTo: sender.replyTo,
+    attachments,
+  };
+}
+
+/** Courriel composé depuis l’app (commande directe, annuaires…) — From = client.
+ *  Auth Firebase non exigée : les postes Windows CERP / clé API n’ont souvent
+ *  pas de session Firebase (PostApiKeyGate). L’accès métier reste la clé poste. */
+export const sendComposeEmail = onCall(
+  { ...composeEmailRunOpts, secrets: emailSecrets, invoker: "public" },
+  async (request) => {
+    const data = request.data as {
+      to?: string;
+      fromEmail?: string;
+      fromName?: string;
+      subject?: string;
+      message?: string;
+      body?: string;
+      html?: string;
+      attachments?: ComposeAttachmentInput[];
+    };
+    const { to, subject, text, html, from, replyTo, attachments } =
+      buildComposeEmailPayload(data);
+    const smtp = getSmtpConfigFromSecrets();
+    if (attachments.length > 0 && !smtp) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Envoi avec pièce jointe indisponible (SMTP non configuré)."
+      );
+    }
+    const delivery = await sendEmail(
+      to,
+      subject,
+      text,
+      html,
+      smtp,
+      replyTo,
+      attachments,
+      from
+    );
+    return { success: true, to, delivery };
+  }
+);
+
+export const sendComposeEmailHttp = onRequest(
+  { ...composeEmailRunOpts, secrets: emailSecrets, invoker: "public" },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Method not allowed" });
+      return;
+    }
+    const data = unwrapEmailHttpData(req.body) as {
+      to?: string;
+      fromEmail?: string;
+      fromName?: string;
+      subject?: string;
+      message?: string;
+      body?: string;
+      html?: string;
+      attachments?: ComposeAttachmentInput[];
+    };
+    try {
+      const { to, subject, text, html, from, replyTo, attachments } =
+        buildComposeEmailPayload(data);
+      const smtp = getSmtpConfigFromSecrets();
+      if (attachments.length > 0 && !smtp) {
+        res.status(503).json({
+          error: "Envoi impossible",
+          code: "smtp-not-configured",
+          detail:
+            "Envoi avec pièce jointe indisponible (SMTP non configuré).",
+        });
+        return;
+      }
+      const delivery = await sendEmail(
+        to,
+        subject,
+        text,
+        html,
+        smtp,
+        replyTo,
+        attachments,
+        from
+      );
+      res.status(200).json({
+        success: true,
+        to,
+        delivery,
+        attachmentCount: attachments.length,
+      });
+    } catch (err) {
+      console.error("sendComposeEmailHttp error:", err);
+      const status = httpStatusForEmailError(err);
+      const detail =
+        err instanceof HttpsError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : smtpFailureMessage(err);
+      res.status(status).json({
+        error: "Envoi impossible",
+        code: status === 503 ? "smtp-not-configured" : undefined,
+        detail,
+      });
+    }
+  }
+);
 
 /** Email de bienvenue (1ère connexion, essai 15 jours). onCreate ciblé = pas de surcoût onWrite. */
 export const onUserFirstConnection = onDocumentCreated(
@@ -205,24 +471,60 @@ L'équipe Offibox`;
   }
 );
 
-/** Envoi depuis la Boîte à idées (sans ouvrir le client mail) */
-export const sendIdeasEmail = onCall(
-  { ...runOpts, secrets: emailSecrets },
-  async (request) => {
-    const data = request.data as { message?: string; email?: string } | undefined;
-    const message = typeof data?.message === "string" ? data.message.trim() : "";
-    const contactEmail = typeof data?.email === "string" ? data.email.trim() : "";
+function httpStatusForEmailError(err: unknown): number {
+  if (err instanceof HttpsError) {
+    if (err.code === "unauthenticated") return 401;
+    if (err.code === "invalid-argument") return 400;
+    if (err.code === "failed-precondition") return 503;
+    if (err.code === "unavailable") return 503;
+  }
+  return 500;
+}
 
-    const text = [
-      message || "(Aucun message)",
-      contactEmail ? `Email du contact : ${contactEmail}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+/** Envoi depuis la Boîte à idées (sans ouvrir le client mail).
+ *  Pas d’auth Firebase : même modèle que Contact (destinataire fixe Offibox). */
+export const sendIdeasEmail = onCall(
+  { ...composeEmailRunOpts, secrets: emailSecrets, invoker: "public" },
+  async (request) => {
+    const data = unwrapEmailHttpData(request.data ?? {});
+    const message = typeof data.message === "string" ? data.message : "";
+    const contactEmail = clientSenderEmailFromInput(
+      typeof data.email === "string" ? data.email : "",
+      typeof data.fromEmail === "string" ? data.fromEmail : ""
+    );
+    const requestedSubject =
+      typeof data.subject === "string" ? data.subject : undefined;
+    const { subject, text, from, replyTo } = ideasEmailPayload(
+      message,
+      contactEmail,
+      requestedSubject
+    );
+    const attachments = parseAttachments(data.attachments);
+    const sender = composeClientSender(from);
 
     const smtp = getSmtpConfigFromSecrets();
-    await sendEmail(IDEAS_RECIPIENT, IDEAS_SUBJECT, text, undefined, smtp);
-    return { success: true };
+    if (attachments.length > 0 && !smtp) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Envoi avec pièce jointe indisponible (SMTP non configuré)."
+      );
+    }
+    const delivery = await sendEmail(
+      IDEAS_RECIPIENT,
+      subject,
+      text,
+      undefined,
+      smtp,
+      sender.replyTo ?? replyTo,
+      attachments,
+      sender.from
+    );
+    return {
+      success: true,
+      to: IDEAS_RECIPIENT,
+      delivery,
+      attachmentCount: attachments.length,
+    };
   }
 );
 
@@ -231,90 +533,148 @@ export const sendIdeasEmail = onCall(
  *  Pour que le mail parte vraiment : configurer SMTP (OFFIBOX_SMTP_*) ou l’extension Firestore "Trigger Email".
  */
 export const sendIdeasEmailHttp = onRequest(
-  { ...runOpts, secrets: emailSecrets },
+  { ...composeEmailRunOpts, secrets: emailSecrets, invoker: "public" },
   async (req, res) => {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
   }
-  let data: { message?: string; email?: string } = {};
+  const data = unwrapEmailHttpData(req.body);
+  const message = typeof data.message === "string" ? data.message : "";
+  const contactEmail = clientSenderEmailFromInput(
+    typeof data.email === "string" ? data.email : "",
+    typeof data.fromEmail === "string" ? data.fromEmail : ""
+  );
+  const requestedSubject =
+    typeof data.subject === "string" ? data.subject : undefined;
   try {
-    const body = req.body as Record<string, unknown> | undefined;
-    data = (typeof body?.data === "object" ? body.data : body) as typeof data ?? {};
-  } catch {
-    // ignore
-  }
-  const message = typeof data.message === "string" ? data.message.trim() : "";
-  const contactEmail = typeof data.email === "string" ? data.email.trim() : "";
-  const text = [
-    message || "(Aucun message)",
-    contactEmail ? `Email du contact : ${contactEmail}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  try {
+    const { subject, text, from, replyTo } = ideasEmailPayload(
+      message,
+      contactEmail,
+      requestedSubject
+    );
+    const attachments = parseAttachments(data.attachments);
+    const sender = composeClientSender(from);
     const smtp = getSmtpConfigFromSecrets();
-    const delivery = await sendEmail(IDEAS_RECIPIENT, IDEAS_SUBJECT, text, undefined, smtp);
-    res.status(200).json({ success: true, to: IDEAS_RECIPIENT, delivery });
+    if (attachments.length > 0 && !smtp) {
+      res.status(503).json({
+        error: "Envoi impossible",
+        code: "smtp-not-configured",
+        detail: "Envoi avec pièce jointe indisponible (SMTP non configuré).",
+      });
+      return;
+    }
+    const delivery = await sendEmail(
+      IDEAS_RECIPIENT,
+      subject,
+      text,
+      undefined,
+      smtp,
+      sender.replyTo ?? replyTo,
+      attachments,
+      sender.from
+    );
+    res.status(200).json({
+      success: true,
+      to: IDEAS_RECIPIENT,
+      delivery,
+      attachmentCount: attachments.length,
+    });
   } catch (err) {
     console.error("sendIdeasEmailHttp error:", err);
-    res.status(500).json({
+    const status = httpStatusForEmailError(err);
+    res.status(status).json({
       error: "Envoi impossible",
+      code: status === 503 ? "smtp-not-configured" : undefined,
       detail: err instanceof Error ? err.message : String(err),
       to: IDEAS_RECIPIENT,
     });
   }
 });
 
-/** Formulaire "Contact" (sans ouvrir Outlook / mailto) → envoie à contact@offibox.fr */
+/** Formulaire "Contact" (sans ouvrir Outlook / mailto) → envoie à contact@offibox.fr.
+ *  Auth Firebase non exigée (postes clé API / essai sans login). */
 export const sendContactEmail = onCall(
-  { ...runOpts, secrets: emailSecrets },
+  { ...composeEmailRunOpts, secrets: emailSecrets, invoker: "public" },
   async (request) => {
-  const data = request.data as
-    | {
-        nom?: string;
-        prenom?: string;
-        email?: string;
-        pharmacie?: string;
-        telephone?: string;
-        subject?: string;
-        message?: string;
-      }
-    | undefined;
-
-  const nom = typeof data?.nom === "string" ? data.nom.trim() : "";
-  const prenom = typeof data?.prenom === "string" ? data.prenom.trim() : "";
-  const email = typeof data?.email === "string" ? data.email.trim() : "";
-  const pharmacie = typeof data?.pharmacie === "string" ? data.pharmacie.trim() : "";
-  const telephone = typeof data?.telephone === "string" ? data.telephone.trim() : "";
-  const subjectRaw = typeof data?.subject === "string" ? data.subject.trim() : "";
-  const message = typeof data?.message === "string" ? data.message.trim() : "";
-
-  if (!message) {
-    return { success: false, error: "Message vide" };
-  }
-
-  const subject = subjectRaw ? `Contact Offibox — ${subjectRaw}` : "Contact Offibox";
-  const text = [
-    "Message reçu depuis le formulaire Contact (app Offibox).",
-    "",
-    nom ? `Nom : ${nom}` : "",
-    prenom ? `Prénom : ${prenom}` : "",
-    email ? `Mail : ${email}` : "",
-    pharmacie ? `Pharmacie : ${pharmacie}` : "",
-    telephone ? `Téléphone : ${telephone}` : "",
-    request.auth?.uid ? `UID : ${request.auth.uid}` : "",
-    request.auth?.token?.email ? `Compte : ${String(request.auth.token.email)}` : "",
-    "",
-    "—",
-    message,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const data = unwrapEmailHttpData(request.data ?? {}) as ContactEmailInput;
+  const { subject, text, from, replyTo } = contactEmailPayload(data);
+  const attachments = parseAttachments(data.attachments);
+  const sender = from ? composeClientSender(from) : undefined;
 
   const smtp = getSmtpConfigFromSecrets();
-  const delivery = await sendEmail(IDEAS_RECIPIENT, subject, text, undefined, smtp);
-  return { success: true, to: IDEAS_RECIPIENT, delivery };
+  if (attachments.length > 0 && !smtp) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Envoi avec pièce jointe indisponible (SMTP non configuré)."
+    );
+  }
+  const delivery = await sendEmail(
+    IDEAS_RECIPIENT,
+    subject,
+    text,
+    undefined,
+    smtp,
+    sender?.replyTo ?? replyTo,
+    attachments,
+    sender?.from
+  );
+  return {
+    success: true,
+    to: IDEAS_RECIPIENT,
+    delivery,
+    attachmentCount: attachments.length,
+  };
+});
+
+/** Contact — version HTTP pour clients desktop (Windows) où le callable n’est pas disponible. */
+export const sendContactEmailHttp = onRequest(
+  { ...composeEmailRunOpts, secrets: emailSecrets, invoker: "public" },
+  async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const data = unwrapEmailHttpData(req.body) as ContactEmailInput;
+  try {
+    const { subject, text, from, replyTo } = contactEmailPayload(data);
+    const attachments = parseAttachments(data.attachments);
+    const sender = from ? composeClientSender(from) : undefined;
+    const smtp = getSmtpConfigFromSecrets();
+    if (attachments.length > 0 && !smtp) {
+      res.status(503).json({
+        error: "Envoi impossible",
+        code: "smtp-not-configured",
+        detail: "Envoi avec pièce jointe indisponible (SMTP non configuré).",
+      });
+      return;
+    }
+    const delivery = await sendEmail(
+      IDEAS_RECIPIENT,
+      subject,
+      text,
+      undefined,
+      smtp,
+      sender?.replyTo ?? replyTo,
+      attachments,
+      sender?.from
+    );
+    res.status(200).json({
+      success: true,
+      to: IDEAS_RECIPIENT,
+      delivery,
+      attachmentCount: attachments.length,
+    });
+  } catch (err) {
+    console.error("sendContactEmailHttp error:", err);
+    const status = httpStatusForEmailError(err);
+    res.status(status).json({
+      error: "Envoi impossible",
+      code: status === 503 ? "smtp-not-configured" : undefined,
+      detail: err instanceof Error ? err.message : String(err),
+      to: IDEAS_RECIPIENT,
+    });
+  }
 });
 
 /** URL vers laquelle rediriger l'utilisateur après avoir cliqué sur le lien (vérification ou réinitialisation). */
@@ -435,6 +795,181 @@ L'équipe Offibox`;
   const delivery = await sendEmail(email, subject, text, html, smtp);
   return { success: true, delivery };
 });
+
+function accountEmailFromUserData(data: Record<string, unknown> | undefined): string {
+  return normalizeAccountEmail(
+    (typeof data?.email === "string" ? data.email : "") ||
+      (typeof data?.mail === "string" ? data.mail : "")
+  );
+}
+
+function apiKeyFromUserData(data: Record<string, unknown> | undefined): string {
+  const raw =
+    (typeof data?.apiKey === "string" ? data.apiKey : "") ||
+    (typeof data?.api_key === "string" ? data.api_key : "");
+  return raw.replace(/[\s-]/g, "").trim();
+}
+
+async function findUserByAccountEmail(
+  email: string
+): Promise<{ accountEmail: string; apiKey: string } | null> {
+  const typed = normalizeAccountEmail(email);
+  if (!typed) return null;
+  const db = admin.firestore();
+  let data: Record<string, unknown> | undefined;
+  let authEmail = typed;
+  try {
+    const rec = await admin.auth().getUserByEmail(typed);
+    authEmail = normalizeAccountEmail(rec.email);
+    const doc = await db.collection("users").doc(rec.uid).get();
+    if (doc.exists) data = doc.data() as Record<string, unknown>;
+  } catch {
+    // Pas de compte Auth : recherche Firestore.
+  }
+  if (!data) {
+    for (const field of ["email", "mail"] as const) {
+      const snap = await db
+        .collection("users")
+        .where(field, "==", typed)
+        .limit(1)
+        .get();
+      if (!snap.empty) {
+        data = snap.docs[0].data() as Record<string, unknown>;
+        break;
+      }
+    }
+  }
+  if (!data) return null;
+  const accountEmail = accountEmailFromUserData(data) || authEmail;
+  const apiKey = apiKeyFromUserData(data);
+  return { accountEmail, apiKey };
+}
+
+async function sendForgotApiKeyForEmail(typedEmail: string): Promise<{
+  success: boolean;
+  sent: boolean;
+  delivery?: "smtp" | "firestore";
+}> {
+  const typed = normalizeAccountEmail(typedEmail);
+  if (!typed || !typed.includes("@")) {
+    throw new HttpsError("invalid-argument", "Adresse e-mail requise");
+  }
+  const found = await findUserByAccountEmail(typed);
+  if (
+    !found ||
+    !canSendForgotApiKeyEmail({
+      typedEmail: typed,
+      accountEmail: found.accountEmail,
+      apiKey: found.apiKey,
+    })
+  ) {
+    return { success: false, sent: false };
+  }
+  const { subject, text, html } = buildForgotApiKeyEmail(found.apiKey);
+  const smtp = getSmtpConfigFromSecrets();
+  const delivery = await sendEmail(typed, subject, text, html, smtp);
+  return { success: true, sent: true, delivery };
+}
+
+/**
+ * Première connexion : « J’ai oublié mon code ».
+ * Envoie la clé API uniquement si l’e-mail correspond au compte. Sans auth.
+ */
+export const sendForgotApiKeyEmail = onCall(
+  { ...runOpts, secrets: emailSecrets, invoker: "public" },
+  async (request) => {
+    const data = (request.data as { email?: string } | undefined) ?? {};
+    return sendForgotApiKeyForEmail(
+      (data.email ?? "").toString()
+    );
+  }
+);
+
+export const sendForgotApiKeyEmailHttp = onRequest(
+  { ...runOpts, secrets: emailSecrets, invoker: "public", cors: true },
+  async (req, res) => {
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Method not allowed" });
+      return;
+    }
+    try {
+      const data = unwrapEmailHttpData(req.body) as { email?: string };
+      const result = await sendForgotApiKeyForEmail(
+        (data.email ?? "").toString()
+      );
+      res.status(200).json(result);
+    } catch (err) {
+      console.error("sendForgotApiKeyEmailHttp error:", err);
+      const status = httpStatusForEmailError(err);
+      res.status(status).json({
+        success: false,
+        sent: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+);
+
+/**
+ * Formulaire d’adhésion public. PDF envoyé depuis contact@offibox.fr
+ * vers offiboxcerpba@gmail.com et laurence.simon@cerpba.fr.
+ * Les destinataires ne sont pas choisis par le navigateur.
+ */
+export const sendAdhesionFormHttp = onRequest(
+  {
+    ...composeEmailRunOpts,
+    region: "us-central1",
+    secrets: emailSecrets,
+    invoker: "public",
+    cors: true,
+  },
+  async (req, res) => {
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Method not allowed" });
+      return;
+    }
+    try {
+      const input = parseAdhesionForm(unwrapEmailHttpData(req.body));
+      const pdf = await adhesionFormPdf(input);
+      const text = adhesionFormPlainText(input);
+      const smtp = getSmtpConfigFromSecrets();
+      const delivery = await sendEmail(
+        ADHESION_FORM_RECIPIENT,
+        adhesionFormSubject(input),
+        text,
+        undefined,
+        smtp,
+        input.mail,
+        [{ filename: "formulaire-adhesion.pdf", content: pdf }],
+        defaultOffiboxFromHeader()
+      );
+      res.status(200).json({
+        success: true,
+        to: ADHESION_FORM_RECIPIENT,
+        delivery,
+      });
+    } catch (err) {
+      console.error("sendAdhesionFormHttp error:", err);
+      const wrapped =
+        err instanceof AdhesionFormError
+          ? new HttpsError("invalid-argument", err.message)
+          : err;
+      const status = httpStatusForEmailError(wrapped);
+      res.status(status).json({
+        success: false,
+        error: wrapped instanceof Error ? wrapped.message : String(wrapped),
+      });
+    }
+  }
+);
 
 function escapeHtml(s: string): string {
   return s

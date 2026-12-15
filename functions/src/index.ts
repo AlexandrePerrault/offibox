@@ -199,7 +199,13 @@ export {
   sendTrialEndEmails,
   sendIdeasEmail,
   sendIdeasEmailHttp,
+  sendComposeEmail,
+  sendComposeEmailHttp,
   sendContactEmail,
+  sendContactEmailHttp,
   sendVerificationEmailFr,
   sendPasswordResetEmailFr,
+  sendForgotApiKeyEmail,
+  sendForgotApiKeyEmailHttp,
+  sendAdhesionFormHttp,
 } from "./emails";
