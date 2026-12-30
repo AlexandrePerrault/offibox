@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Taux de remboursement au 1er janvier 2027 — médicaments et LPP</title>
+  <style>
+    @import url("https://fonts.googleapis.com/css2?family=Spinnaker&display=swap");
+    :root {
+      --offibox: #5A9094;
+      --offibox-dark: #3f6d70;
+      --ink: #1e2937;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --bg: #f8fafc;
+      --down: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: hidden;
+    }
+    body {
+      margin: 0;
+      padding: 16px clamp(10px, 1.6vw, 22px) 28px;
+      font-family: "Spinnaker", Arial, Helvetica, sans-serif;
+      font-weight: 400;
+      color: var(--ink);
+      background: #fff;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    h1 {
+      display: flex;
+      justify-content: center;
+      margin: 0 0 14px;
+    }
+    h1 .overpill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0;
+      padding: 10px 28px;
+      border-radius: 999px;
+      background: var(--offibox);
+      color: #fff;
+      border: 2px solid var(--offibox);
+      font-size: 20px;
+      font-weight: 400;
+      font-family: inherit;
+      text-align: center;
+      line-height: 1.3;
+      text-wrap: balance;
+    }
+    h2 {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 22px 0 12px;
+    }
+    h2 .hoverpill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 7px 22px;
+      border-radius: 999px;
+      color: #fff;
+      font-size: 15px;
+      font-weight: 400;
+      font-family: inherit;
+      text-align: center;
+      border: 2px solid transparent;
+    }
+    h2 .hoverpill-med {
+      background: var(--offibox);
+      border-color: var(--offibox);
+    }
+    h2 .hoverpill-lpp {
+      background: #1d4ed8;
+      border-color: #1d4ed8;
+    }
+    a.pill-infos {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: #7c3aed;
+      color: #fff;
+      border: 2px solid #7c3aed;
+      font-size: 12px;
+      font-weight: 400;
+      font-family: inherit;
+      text-decoration: none;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    a.pill-infos:hover {
+      background: #fff;
+      color: #7c3aed;
+    }
+    .sources {
+      margin: 0 0 18px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .sources a { color: var(--offibox); }
+    table {
+      width: 100%;
+      max-width: 100%;
+      table-layout: fixed;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    col.col-cat { width: 38%; }
+    col.col-rates { width: 14rem; }
+    col.col-status { width: auto; }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 8px clamp(6px, 0.9vw, 12px);
+      vertical-align: middle;
+      text-align: left;
+      overflow-wrap: anywhere;
+    }
+    th {
+      background: var(--bg);
+      font-size: 11px;
+      font-weight: 400;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #475569;
+    }
+    tbody tr:nth-child(even) td {
+      background: #f1f5f9;
+    }
+    td.cat {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    td.rates {
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      padding-right: 6px;
+    }
+    td.status,
+    th.status {
+      text-align: left;
+      white-space: nowrap;
+      padding-left: 4px;
+    }
+    .change {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .arrow {
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-family: "Spinnaker", Arial, Helvetica, sans-serif;
+      font-size: 11.5px;
+      font-weight: 400;
+      text-transform: uppercase;
+      white-space: nowrap;
+      border: 1px solid;
+    }
+    .pill-ph {
+      padding: 3px 8px;
+      font-size: 10.5px;
+      letter-spacing: 0.04em;
+    }
+    .pill-ph1 {
+      background: #111;
+      color: #fff;
+      border-color: #111;
+    }
+    .pill-ph7 {
+      background: #fff;
+      color: #111;
+      border-color: #94a3b8;
+    }
+    .pill-ph4 {
+      background: #1d4ed8;
+      color: #fff;
+      border-color: #1d4ed8;
+    }
+    .pill-ph2 {
+      background: #ea580c;
+      color: #fff;
+      border-color: #ea580c;
+    }
+    .pill-old {
+      background: #f1f5f9;
+      color: #64748b;
+      border-color: #cbd5e1;
+    }
+    .pill-new {
+      background: var(--down);
+      color: #fff;
+      border-color: var(--down);
+    }
+    .pill-same {
+      background: var(--offibox);
+      color: #fff;
+      border-color: var(--offibox);
+    }
+    .legend {
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .legend-alert {
+      margin-top: 12px;
+      padding: 0;
+      list-style: none;
+      font-size: 12px;
+      color: var(--down);
+      line-height: 1.5;
+    }
+    .legend-alert li {
+      margin: 0 0 4px;
+    }
+    @media (max-width: 640px) {
+      col.col-cat { width: 32%; }
+      col.col-rates { width: 11.5rem; }
+      .pill { font-size: 10.5px; padding: 4px 8px; }
+    }
+  </style>
+</head>
+<body>
+  <h1><span class="overpill">Taux de remboursement au 1er janvier 2027</span></h1>
+  <p class="sources">
+    Sources :
+    <a href="https://www.legifrance.gouv.fr/jorf/id/JORFTEXT000055296099">Arrêté du 18 décembre 2026 (JO du 19 décembre 2026, NOR SFHS2630491A)</a>
+    ·
+    <a href="https://www.legifrance.gouv.fr/jorf/id/JORFTEXT000054733601">Décret n° 2026-811 du 21 août 2026 (médicaments)</a>
+    ·
+    <a href="https://www.legifrance.gouv.fr/jorf/id/JORFTEXT000054733591">Décret n° 2026-810 du 21 août 2026 (LPP)</a>
+    ·
+    <a href="https://www.ameli.fr/professionnel-de-la-lpplatm/actualites/changement-de-taux-de-participation-des-assures-au-1er-janvier-2027">Ameli — participation LPP</a>
+  </p>
+
+  <h2><span class="hoverpill hoverpill-med">Médicaments</span></h2>
+  <table>
+    <colgroup>
+      <col class="col-cat">
+      <col class="col-rates">
+      <col class="col-status">
+    </colgroup>
+    <thead>
+      <tr>
+        <th>Catégorie</th>
+        <th>Avant → au 1er janvier 2027</th>
+        <th class="status"></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="cat"><span class="pill pill-ph pill-ph1">PH1</span></td>
+        <td class="rates"><span class="change"><span class="pill pill-old">100 %</span><span class="arrow" aria-hidden="true">→</span><span class="pill pill-same">100 %</span></span></td>
+        <td class="status"><span class="pill pill-same">Taux inchangé</span></td>
+      </tr>
+      <tr>
+        <td class="cat">SMR important <span class="pill pill-ph pill-ph7">PH7</span></td>
+        <td class="rates"><span class="change"><span class="pill pill-old">65 %</span><span class="arrow" aria-hidden="true">→</span><span class="pill pill-same">65 %</span></span></td>
+        <td class="status"><span class="pill pill-same">Taux inchangé</span></td>
+      </tr>
+      <tr>
+        <td class="cat">SMR modéré <span class="pill pill-ph pill-ph4">PH4</span></td>
+        <td class="rates"><span class="change"><span class="pill pill-old">30 %</span><span class="arrow" aria-hidden="true">→</span><span class="pill pill-new">15 %</span></span></td>
+        <td class="status"><span class="pill pill-new">Taux en baisse</span></td>
+      </tr>
+      <tr>
+        <td class="cat">SMR faible <span class="pill pill-ph pill-ph2">PH2</span></td>
+        <td class="rates"><span class="change"><span class="pill pill-old">15 %</span><span class="arrow" aria-hidden="true">→</span><span class="pill pill-new">5 %</span></span></td>
+        <td class="status"><span class="pill pill-new">Taux en baisse</span></td>
+      </tr>
+    </tbody>
+  </table>
+  <ul class="legend-alert">
+    <li>- L’honoraire de dispensation suit le taux de remboursement du médicament.</li>
+    <li>- En ALD, les médicaments à SMR faible (PH2) ne sont plus à 100 % depuis le 1er octobre 2026 ; au 1er janvier 2027 : le taux passe à 5 %.</li>
+  </ul>
+
+  <h2>
+    <span class="hoverpill hoverpill-lpp">LPP</span>
+    <a class="pill-infos" href="https://www.ameli.fr/professionnel-de-la-lpplatm/actualites/changement-de-taux-de-participation-des-assures-au-1er-janvier-2027" target="_blank" rel="noopener noreferrer">Plus d’infos</a>
+  </h2>
+  <table>
+    <colgroup>
+      <col class="col-cat">
+      <col class="col-rates">
+      <col class="col-status">
+    </colgroup>
+    <thead>
+      <tr>
+        <th>Catégorie</th>
+        <th>Avant → au 1er janvier 2027</th>
+        <th class="status"></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>LPPR (hors exceptions)</td>
+        <td class="rates"><span class="change"><span class="pill pill-old">60 %</span><span class="arrow" aria-hidden="true">→</span><span class="pill pill-new">50 %</span></span></td>
+        <td class="status"><span class="pill pill-new">Taux en baisse</span></td>
+      </tr>
+      <tr>
+        <td>Culottes (périodiques réutilisables)</td>
+        <td class="rates"><span class="change"><span class="pill pill-old">60 %</span><span class="arrow" aria-hidden="true">→</span><span class="pill pill-same">60 %</span></span></td>
+        <td class="status"><span class="pill pill-same">Taux inchangé</span></td>
+      </tr>
+      <tr>
+        <td>Grand appareillage / VPH (achat)</td>
+        <td class="rates"><span class="change"><span class="pill pill-old">100 %</span><span class="arrow" aria-hidden="true">→</span><span class="pill pill-same">100 % *</span></span></td>
+        <td class="status"><span class="pill pill-same">Taux inchangé</span></td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="legend">
+    * Grand appareillage : 100 % sur les <strong>frais d’acquisition</strong> des orthoprothèses, prothèses oculaires et faciales, et VPH inscrits à la LPP (article R. 160-16 V 1° CSS). Culottes : AMO 60 %.
+  </p>
+</body>
+</html>
