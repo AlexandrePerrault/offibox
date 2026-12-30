@@ -96,6 +96,105 @@ Future<void> _loadWebPanelUrl(
   await controller.loadUrl(url);
 }
 
+bool _shouldInterceptHtmlNavigation(String url) {
+  final u = url.trim();
+  if (u.isEmpty) return false;
+  final lower = u.toLowerCase();
+  if (lower.startsWith('about:') ||
+      lower.startsWith('data:') ||
+      lower.startsWith('blob:')) {
+    return false;
+  }
+  if (_isPdfUrl(u) || _isGithubBlobPage(u)) return false;
+  return _urlPathEndsWithHtml(u);
+}
+
+const String _kHtmlNavHookJs = r'''
+(function() {
+  if (window.__offiboxHtmlNavHook) return;
+  window.__offiboxHtmlNavHook = true;
+  function targetUrl(href) {
+    try {
+      var u = new URL(href, location.href);
+      var path = u.pathname.toLowerCase();
+      if (path.endsWith('.html') || path.endsWith('.htm')) return u.href;
+    } catch (e) {}
+    return null;
+  }
+  document.addEventListener('click', function(e) {
+    var a = e.target && e.target.closest && e.target.closest('a[href]');
+    if (!a) return;
+    var hit = targetUrl(a.getAttribute('href') || a.href);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try { chrome.webview.postMessage({offiboxHtmlNav: hit}); } catch (err) {}
+  }, true);
+})();
+''';
+
+/// webview_windows 0.4.0 n’expose pas NavigationStarting.
+/// On intercepte les clics <a href> (preventDefault) et SourceChanged (url stream).
+class _HtmlNavGuard {
+  _HtmlNavGuard(this.controller);
+
+  final WebviewController controller;
+  StreamSubscription<String>? _urlSub;
+  StreamSubscription<LoadingState>? _loadSub;
+  StreamSubscription<dynamic>? _msgSub;
+  bool _rewriting = false;
+  String? _lastHtml;
+
+  void attach() {
+    _urlSub = controller.url.listen((url) {
+      if (_rewriting) return;
+      if (!_shouldInterceptHtmlNavigation(url)) return;
+      if (url == _lastHtml) return;
+      unawaited(_rewrite(url));
+    });
+    _loadSub = controller.loadingState.listen((state) {
+      if (state == LoadingState.navigationCompleted) {
+        unawaited(controller.executeScript(_kHtmlNavHookJs));
+      }
+    });
+    _msgSub = controller.webMessage.listen((msg) {
+      String? href;
+      if (msg is Map && msg['offiboxHtmlNav'] is String) {
+        href = msg['offiboxHtmlNav'] as String;
+      } else if (msg is String && msg.contains('offiboxHtmlNav')) {
+        try {
+          final decoded = json.decode(msg);
+          if (decoded is Map && decoded['offiboxHtmlNav'] is String) {
+            href = decoded['offiboxHtmlNav'] as String;
+          }
+        } catch (_) {}
+      }
+      if (href != null && _shouldInterceptHtmlNavigation(href)) {
+        unawaited(_rewrite(href));
+      }
+    });
+  }
+
+  Future<void> _rewrite(String url) async {
+    _rewriting = true;
+    _lastHtml = url;
+    try {
+      try {
+        await controller.stop();
+      } catch (_) {}
+      await _loadWebPanelUrl(controller, url);
+    } finally {
+      _rewriting = false;
+    }
+  }
+
+  void dispose() {
+    _urlSub?.cancel();
+    _loadSub?.cancel();
+    _msgSub?.cancel();
+  }
+}
+
 /// Panneau Web sous la barre : affiche une URL (site) dans une WebView, même zone que PDF/Word/XLS.
 class WebPanelBelowBar extends StatefulWidget {
   const WebPanelBelowBar({
@@ -119,6 +218,7 @@ class _WebPanelBelowBarState extends State<WebPanelBelowBar> {
   final FocusNode _searchFocusNode = FocusNode();
   Timer? _searchDebounce;
   StreamSubscription<LoadingState>? _loadingSubscription;
+  _HtmlNavGuard? _htmlNavGuard;
 
   double _opacity = 0;
   bool _closing = false;
@@ -185,7 +285,8 @@ class _WebPanelBelowBarState extends State<WebPanelBelowBar> {
     try {
       await _webViewController.initialize();
       await _webViewController.setBackgroundColor(Colors.white);
-      await _webViewController.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
+      await _webViewController.setPopupWindowPolicy(WebviewPopupWindowPolicy.sameWindow);
+      _htmlNavGuard = _HtmlNavGuard(_webViewController)..attach();
       _loadingSubscription = _webViewController.loadingState.listen((LoadingState state) {
         if (state == LoadingState.navigationCompleted) _injectClarityStyle();
       });
@@ -233,9 +334,23 @@ class _WebPanelBelowBarState extends State<WebPanelBelowBar> {
     );
   }
 
-  void _printPage() {
+  Future<void> _printPage() async {
     if (_closing) return;
-    openUrlExternal(widget.url);
+    if (!_webViewController.value.isInitialized) {
+      openUrlExternal(widget.url);
+      return;
+    }
+    try {
+      await _webViewController.executeScript(r'''
+        (function() {
+          try { window.focus(); } catch (e) {}
+          try { window.print(); return true; } catch (e) {}
+          return false;
+        })();
+      ''');
+    } catch (_) {
+      openUrlExternal(widget.url);
+    }
   }
 
   Widget _buildSearchBarContent() {
@@ -334,6 +449,7 @@ class _WebPanelBelowBarState extends State<WebPanelBelowBar> {
   @override
   void dispose() {
     _loadingSubscription?.cancel();
+    _htmlNavGuard?.dispose();
     _searchDebounce?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
@@ -373,7 +489,7 @@ class _WebPanelBelowBarState extends State<WebPanelBelowBar> {
                 DocumentViewerToolbar(
                   barHeight: 44,
                   backgroundColor: Colors.white,
-                  onPrint: null,
+                  onPrint: _printPage,
                   onDownload: () => openUrlExternal(widget.url),
                   downloadLabel: 'Ouvrir dans navigateur',
                   downloadTooltip: 'Ouvrir dans le navigateur',
@@ -456,6 +572,7 @@ class _WebFullscreenContent extends StatefulWidget {
 class _WebFullscreenContentState extends State<_WebFullscreenContent> {
   final WebviewController _controller = WebviewController();
   StreamSubscription<LoadingState>? _loadingSubscription;
+  _HtmlNavGuard? _htmlNavGuard;
   bool _initialized = false;
 
   @override
@@ -483,6 +600,8 @@ class _WebFullscreenContentState extends State<_WebFullscreenContent> {
     try {
       await _controller.initialize();
       await _controller.setBackgroundColor(Colors.white);
+      await _controller.setPopupWindowPolicy(WebviewPopupWindowPolicy.sameWindow);
+      _htmlNavGuard = _HtmlNavGuard(_controller)..attach();
       _loadingSubscription = _controller.loadingState.listen((LoadingState state) {
         if (state == LoadingState.navigationCompleted) _injectClarityStyle();
       });
@@ -496,6 +615,7 @@ class _WebFullscreenContentState extends State<_WebFullscreenContent> {
   @override
   void dispose() {
     _loadingSubscription?.cancel();
+    _htmlNavGuard?.dispose();
     if (_controller.value.isInitialized) {
       _controller.dispose();
     }
