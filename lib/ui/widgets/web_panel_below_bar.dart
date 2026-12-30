@@ -4,6 +4,7 @@ import 'dart:ui' show FilterQuality;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:offibox/constants/offibox_window_ui.dart';
+import 'package:offibox/services/pharmacie_webview_inject.dart';
 import 'package:offibox/ui/widgets/document_viewer_toolbar.dart';
 import 'package:offibox/utils/open_url.dart';
 import 'package:offibox/utils/platform_utils.dart';
@@ -100,7 +101,10 @@ class _WebPanelBelowBarState extends State<WebPanelBelowBar> {
       await _webViewController.setBackgroundColor(Colors.white);
       await _webViewController.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
       _loadingSubscription = _webViewController.loadingState.listen((LoadingState state) {
-        if (state == LoadingState.navigationCompleted) _injectClarityStyle();
+        if (state == LoadingState.navigationCompleted) {
+          _injectClarityStyle();
+          unawaited(injectPharmacieSignature(_webViewController, widget.url));
+        }
       });
       await _webViewController.loadUrl(widget.url.trim());
       if (!mounted) return;
@@ -397,7 +401,10 @@ class _WebFullscreenContentState extends State<_WebFullscreenContent> {
       await _controller.initialize();
       await _controller.setBackgroundColor(Colors.white);
       _loadingSubscription = _controller.loadingState.listen((LoadingState state) {
-        if (state == LoadingState.navigationCompleted) _injectClarityStyle();
+        if (state == LoadingState.navigationCompleted) {
+          _injectClarityStyle();
+          unawaited(injectPharmacieSignature(_controller, widget.url));
+        }
       });
       await _controller.loadUrl(widget.url.trim());
       if (mounted) setState(() => _initialized = true);
