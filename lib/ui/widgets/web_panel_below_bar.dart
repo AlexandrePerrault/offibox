@@ -1,13 +1,100 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' show FilterQuality;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:offibox/constants/offibox_window_ui.dart';
+import 'package:offibox/data/offiboxdata_fetch.dart';
 import 'package:offibox/ui/widgets/document_viewer_toolbar.dart';
 import 'package:offibox/utils/open_url.dart';
 import 'package:offibox/utils/platform_utils.dart';
 import 'package:webview_windows/webview_windows.dart';
+
+String _urlPathWithoutQuery(String url) {
+  return url.split(RegExp(r'[?#]')).first.trim();
+}
+
+bool _isPdfUrl(String url) {
+  return _urlPathWithoutQuery(url).toLowerCase().endsWith('.pdf');
+}
+
+bool _urlPathEndsWithHtml(String url) {
+  final path = _urlPathWithoutQuery(url).toLowerCase();
+  return path.endsWith('.html') || path.endsWith('.htm');
+}
+
+/// Pages GitHub déjà rendues (viewer blob) — ne pas refetch en raw.
+bool _isGithubBlobPage(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null) return false;
+  final host = uri.host.toLowerCase();
+  if (host != 'github.com' && host != 'www.github.com') return false;
+  return uri.path.contains('/blob/');
+}
+
+bool _looksLikeHtmlDocument(String body) {
+  var t = body.trimLeft();
+  if (t.startsWith('\uFEFF')) t = t.substring(1).trimLeft();
+  if (t.isEmpty) return false;
+  final head = (t.length > 64 ? t.substring(0, 64) : t).toLowerCase();
+  return head.startsWith('<!doctype html') || head.startsWith('<html');
+}
+
+String _injectBaseHref(String html, String pageUrl) {
+  if (RegExp(r'<base\s', caseSensitive: false).hasMatch(html)) return html;
+  final escaped = pageUrl.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  final baseTag = '<base href="$escaped">';
+  final headOpen = RegExp(r'<head[^>]*>', caseSensitive: false).firstMatch(html);
+  if (headOpen != null) {
+    return html.replaceRange(headOpen.end, headOpen.end, baseTag);
+  }
+  final htmlOpen = RegExp(r'<html[^>]*>', caseSensitive: false).firstMatch(html);
+  if (htmlOpen != null) {
+    return html.replaceRange(
+      htmlOpen.end,
+      htmlOpen.end,
+      '<head>$baseTag</head>',
+    );
+  }
+  return '<!DOCTYPE html><head>$baseTag</head>$html';
+}
+
+/// GitHub raw sert les `.html` en `text/plain` : WebView2 affiche alors le source.
+/// Fetch + [WebviewController.loadStringContent] (NavigateToString) pour rendre.
+Future<void> _loadWebPanelUrl(
+  WebviewController controller,
+  String rawUrl,
+) async {
+  final url = rawUrl.trim();
+  if (url.isEmpty) return;
+  if (_isPdfUrl(url) || _isGithubBlobPage(url)) {
+    await controller.loadUrl(url);
+    return;
+  }
+
+  final shouldFetch = _urlPathEndsWithHtml(url) ||
+      url.toLowerCase().contains('raw.githubusercontent.com');
+  if (!shouldFetch) {
+    await controller.loadUrl(url);
+    return;
+  }
+
+  try {
+    final http.Response res = isOffiboxDataRawUrl(url)
+        ? await OffiboxDataFetch.get(url)
+        : await http.get(Uri.parse(url));
+    if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+      final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+      if (_urlPathEndsWithHtml(url) || _looksLikeHtmlDocument(body)) {
+        await controller.loadStringContent(_injectBaseHref(body, url));
+        return;
+      }
+    }
+  } catch (_) {}
+  await controller.loadUrl(url);
+}
 
 /// Panneau Web sous la barre : affiche une URL (site) dans une WebView, même zone que PDF/Word/XLS.
 class WebPanelBelowBar extends StatefulWidget {
@@ -102,7 +189,7 @@ class _WebPanelBelowBarState extends State<WebPanelBelowBar> {
       _loadingSubscription = _webViewController.loadingState.listen((LoadingState state) {
         if (state == LoadingState.navigationCompleted) _injectClarityStyle();
       });
-      await _webViewController.loadUrl(widget.url.trim());
+      await _loadWebPanelUrl(_webViewController, widget.url);
       if (!mounted) return;
       setState(() {});
     } on MissingPluginException catch (_) {
@@ -399,7 +486,7 @@ class _WebFullscreenContentState extends State<_WebFullscreenContent> {
       _loadingSubscription = _controller.loadingState.listen((LoadingState state) {
         if (state == LoadingState.navigationCompleted) _injectClarityStyle();
       });
-      await _controller.loadUrl(widget.url.trim());
+      await _loadWebPanelUrl(_controller, widget.url);
       if (mounted) setState(() => _initialized = true);
     } catch (_) {
       if (mounted) setState(() {});
