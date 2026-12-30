@@ -25,13 +25,25 @@ bool _urlPathEndsWithHtml(String url) {
   return path.endsWith('.html') || path.endsWith('.htm');
 }
 
-/// Pages GitHub déjà rendues (viewer blob) — ne pas refetch en raw.
 bool _isGithubBlobPage(String url) {
   final uri = Uri.tryParse(url.trim());
   if (uri == null) return false;
   final host = uri.host.toLowerCase();
   if (host != 'github.com' && host != 'www.github.com') return false;
-  return uri.path.contains('/blob/');
+  final segs = uri.pathSegments;
+  return segs.length >= 5 && segs[2] == 'blob';
+}
+
+/// github.com/owner/repo/blob/ref/path → raw.githubusercontent.com/owner/repo/ref/path
+String? _githubBlobToRawUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null) return null;
+  final host = uri.host.toLowerCase();
+  if (host != 'github.com' && host != 'www.github.com') return null;
+  final segs = uri.pathSegments;
+  if (segs.length < 5 || segs[2] != 'blob') return null;
+  final path = segs.sublist(4).join('/');
+  return 'https://raw.githubusercontent.com/${segs[0]}/${segs[1]}/${segs[3]}/$path';
 }
 
 bool _looksLikeHtmlDocument(String body) {
@@ -61,39 +73,48 @@ String _injectBaseHref(String html, String pageUrl) {
   return '<!DOCTYPE html><head>$baseTag</head>$html';
 }
 
-/// GitHub raw sert les `.html` en `text/plain` : WebView2 affiche alors le source.
-/// Fetch + [WebviewController.loadStringContent] (NavigateToString) pour rendre.
+/// Jamais `loadUrl` d’un raw GitHub (`text/plain`). Fetch brut + NavigateToString.
+Future<String?> _fetchHtmlFileBody(String pageUrl) async {
+  final fetchUrl = _githubBlobToRawUrl(pageUrl) ?? pageUrl;
+  try {
+    final http.Response res = isOffiboxDataRawUrl(fetchUrl)
+        ? await OffiboxDataFetch.get(fetchUrl)
+        : await http.get(Uri.parse(fetchUrl));
+    if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+      final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+      if (_urlPathEndsWithHtml(pageUrl) || _looksLikeHtmlDocument(body)) {
+        return body;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 Future<void> _loadWebPanelUrl(
   WebviewController controller,
   String rawUrl,
 ) async {
   final url = rawUrl.trim();
   if (url.isEmpty) return;
-  if (_isPdfUrl(url) || _isGithubBlobPage(url)) {
+  if (_isPdfUrl(url)) {
+    await controller.loadUrl(url);
+    return;
+  }
+  if (!_urlPathEndsWithHtml(url)) {
     await controller.loadUrl(url);
     return;
   }
 
-  final shouldFetch = _urlPathEndsWithHtml(url) ||
-      url.toLowerCase().contains('raw.githubusercontent.com');
-  if (!shouldFetch) {
+  final body = await _fetchHtmlFileBody(url);
+  if (body != null) {
+    final baseUrl = _githubBlobToRawUrl(url) ?? url;
+    await controller.loadStringContent(_injectBaseHref(body, baseUrl));
+    return;
+  }
+  if (_isGithubBlobPage(url)) {
     await controller.loadUrl(url);
     return;
   }
-
-  try {
-    final http.Response res = isOffiboxDataRawUrl(url)
-        ? await OffiboxDataFetch.get(url)
-        : await http.get(Uri.parse(url));
-    if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
-      final body = utf8.decode(res.bodyBytes, allowMalformed: true);
-      if (_urlPathEndsWithHtml(url) || _looksLikeHtmlDocument(body)) {
-        await controller.loadStringContent(_injectBaseHref(body, url));
-        return;
-      }
-    }
-  } catch (_) {}
-  await controller.loadUrl(url);
 }
 
 bool _shouldInterceptHtmlNavigation(String url) {
@@ -105,7 +126,7 @@ bool _shouldInterceptHtmlNavigation(String url) {
       lower.startsWith('blob:')) {
     return false;
   }
-  if (_isPdfUrl(u) || _isGithubBlobPage(u)) return false;
+  if (_isPdfUrl(u)) return false;
   return _urlPathEndsWithHtml(u);
 }
 
