@@ -11,8 +11,15 @@
 // Les CSV/HTML et toute ressource raw offiboxdata chargée via ce module sont concernés.
 // Créer un PAT : GitHub → Settings → Developer settings → Personal access tokens (scope : repo).
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+
+import '../cache/offiboxdata_cache.dart';
+
+/// Code HTTP synthétique : échec réseau (évite les crashs non gérés).
+const int kOffiboxDataNetworkErrorStatus = 598;
 
 /// Token GitHub (PAT) pour repo privé. Optionnel si offiboxdata est public (web utilise l'API sans token).
 /// Défini au build : --dart-define=OFFIBOXDATA_GITHUB_TOKEN=ghp_xxx
@@ -62,7 +69,13 @@ String? _rawUrlToApiUrl(String rawUrl) {
 bool _loggedApiUsage = false;
 bool _loggedNoToken = false;
 
-Future<http.Response> _get(String url) async {
+void _addIfNoneMatch(Map<String, String> headers, String? ifNoneMatch) {
+  final tag = ifNoneMatch?.trim();
+  if (tag == null || tag.isEmpty) return;
+  headers['If-None-Match'] = tag;
+}
+
+Future<http.Response> _get(String url, {String? ifNoneMatch}) async {
   if (isOffiboxDataRawUrl(url)) {
     // Web : toujours passer par l'API GitHub (CORS autorisé). raw.githubusercontent.com bloque les requêtes cross-origin.
     // Repo public = API sans token OK. Repo privé = token requis (secret sur GitHub Actions).
@@ -87,8 +100,9 @@ Future<http.Response> _get(String url) async {
               ? 'Bearer $_githubToken'
               : 'token $_githubToken';
         }
+        _addIfNoneMatch(headers, ifNoneMatch);
         final res = await http.get(Uri.parse(apiUrl), headers: headers);
-        if (res.statusCode == 200) return res;
+        if (res.statusCode == 200 || res.statusCode == 304) return res;
         final pathForLog = _rawUrlPathForLog(url);
         if (kDebugMode) {
           if (res.statusCode == 404) {
@@ -96,7 +110,7 @@ Future<http.Response> _get(String url) async {
           } else if (res.statusCode == 401) {
             debugPrint('[Offibox] OffiboxData: API 401 → repo privé : définir OFFIBOXDATA_GITHUB_TOKEN.');
           } else if (res.statusCode == 403 || res.statusCode == 422) {
-            debugPrint('[Offibox] OffiboxData: API ${res.statusCode} pour $pathForLog → ${res.body.length > 300 ? res.body.substring(0, 300) + "…" : res.body}');
+            debugPrint('[Offibox] OffiboxData: API ${res.statusCode} pour $pathForLog → ${res.body.length > 300 ? '${res.body.substring(0, 300)}…' : res.body}');
           }
         }
         if (res.statusCode != 404) return res;
@@ -117,7 +131,17 @@ Future<http.Response> _get(String url) async {
         : 'token $_githubToken';
     headers['Authorization'] = auth;
   }
+  _addIfNoneMatch(headers, ifNoneMatch);
   return http.get(uri, headers: headers.isEmpty ? null : headers);
+}
+
+/// Requêtes GET identiques en cours : une seule HTTP partagée.
+final Map<String, Future<http.Response>> _pendingGetByUrl =
+    <String, Future<http.Response>>{};
+
+bool _isOfflineOrServerError(http.Response res) {
+  return res.statusCode == kOffiboxDataNetworkErrorStatus ||
+      res.statusCode >= 500;
 }
 
 /// Classe utilisée par les loaders pour les requêtes vers offiboxdata (avec token si défini).
@@ -126,5 +150,71 @@ class OffiboxDataFetch {
 
   /// Effectue un GET. Si [url] est une URL raw offiboxdata et qu’un token est défini,
   /// ajoute l’en-tête Authorization pour le repo privé.
-  static Future<http.Response> get(String url) => _get(url);
+  ///
+  /// Cold start : revalide via If-None-Match (ETag GitHub). 304 → copie disque.
+  /// Réseau ko → copie disque si elle existe (hors-ligne).
+  /// Bump [kOffiboxDataCacheSchemaVersion] : vide le dossier si un schéma précédent existait.
+  static Future<http.Response> get(String url) {
+    return _pendingGetByUrl.putIfAbsent(url, () async {
+      try {
+        OffiboxDataCacheEntry? stale;
+        if (!kIsWeb) {
+          try {
+            await OffiboxDataCache.instance.ensureSchema();
+            stale = await OffiboxDataCache.instance.getStale(url);
+          } catch (_) {}
+        }
+
+        http.Response response;
+        try {
+          response = await _get(url, ifNoneMatch: stale?.etag);
+        } catch (e) {
+          if (stale != null) {
+            if (kDebugMode) {
+              debugPrint(
+                '[Offibox] OffiboxData hors-ligne, cache : ${_rawUrlPathForLog(url)} ($e)',
+              );
+            }
+            return stale.toResponse();
+          }
+          if (kDebugMode) {
+            debugPrint('[Offibox] OffiboxData GET échec : $url — $e');
+          }
+          return http.Response('', kOffiboxDataNetworkErrorStatus);
+        }
+
+        if (response.statusCode == 304) {
+          if (stale != null) {
+            if (kDebugMode && isOffiboxDataRawUrl(url)) {
+              debugPrint(
+                '[Offibox] OffiboxData 304 (ETag) : ${_rawUrlPathForLog(url)}',
+              );
+            }
+            return stale.toResponse();
+          }
+        }
+
+        if (!kIsWeb && response.statusCode == 200) {
+          try {
+            unawaited(OffiboxDataCache.instance.put(url, response));
+          } catch (_) {}
+          return response;
+        }
+
+        if (stale != null && _isOfflineOrServerError(response)) {
+          if (kDebugMode) {
+            debugPrint(
+              '[Offibox] OffiboxData HTTP ${response.statusCode}, cache : '
+              '${_rawUrlPathForLog(url)}',
+            );
+          }
+          return stale.toResponse();
+        }
+
+        return response;
+      } finally {
+        _pendingGetByUrl.remove(url);
+      }
+    });
+  }
 }
