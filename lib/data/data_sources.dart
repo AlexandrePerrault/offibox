@@ -190,6 +190,11 @@ const String FICHES_VOC_CSV_URL =
 const String DEMO_VOC_PDF_URL =
     'https://www.omedit-fiches-cancer.fr/media-files/37293/imbruvica-ibrutinib-comprime-et-gelule-v6-pro.pdf';
 
+/// Sessions Académie CERP BA — 1er semestre 2027 (GitHub/Firebase via OffiboxDataFetch).
+/// Colonnes : excel_row;Nom;Ville;Date;Type;Horaires;Duree;Agence;col_H_inscription;pdf_page
+const String FORMATIONS_ACADEMIE_S1_2027_CSV_URL =
+    'https://raw.githubusercontent.com/AlexandrePerrault/offiboxdata/main/formations_academie_s1_2027.csv';
+
 /// Actualités (popup barre) : col 1 = date, col 2 = Affichage, col 3 = URL, col 4 = CIP 13.
 const String NEWS_CSV_URL =
     'https://raw.githubusercontent.com/AlexandrePerrault/offiboxdata/main/news.csv';

@@ -853,6 +853,16 @@ WidgetSpan keywordPlusAndOutilsMetierSpan({
   );
 }
 
+WidgetSpan academieFormationBadgeSpan({
+  String tooltip = 'Académie CERP Bretagne Atlantique',
+}) {
+  return squareTagSpan(
+    label: 'ACADÉMIE',
+    color: const Color(0xFF1B6B4F),
+    tooltip: tooltip,
+  );
+}
+
 /// Taille du logo keyword (outils métier) en ligne 1 — même que injectedLogo* pour uniformité avec sites web.
 const double keywordLogoBoxSize = injectedLogoBoxSize;
 const double keywordLogoInnerSize = injectedLogoInnerSize;

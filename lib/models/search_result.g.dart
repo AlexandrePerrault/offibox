@@ -151,4 +151,5 @@ const _$SourceTypeEnumMap = {
   SourceType.ceipAddictovigilance: 'ceipAddictovigilance',
   SourceType.annuaireSanteRpps: 'annuaireSanteRpps',
   SourceType.codesActes: 'codesActes',
+  SourceType.academieFormation: 'academieFormation',
 };

@@ -46,6 +46,8 @@ import 'package:offibox/ui/widgets/pdf_panel_below_bar.dart';
 import 'package:offibox/ui/widgets/web_panel_below_bar.dart';
 import 'package:offibox/ui/widgets/image_panel_below_bar.dart';
 import 'package:offibox/ui/widgets/margin_calculator_panel.dart';
+import 'package:offibox/ui/widgets/academy_search_panel.dart';
+import 'package:offibox/data/formations_academie_parser.dart';
 import 'package:offibox/services/news_popup_service.dart';
 import 'package:offibox/io_platform_stub.dart' if (dart.library.io) 'dart:io' show exit, Platform, Process;
 import 'package:offibox/constants/catalogue_cart_config.dart';
@@ -149,6 +151,8 @@ class _OffiboxWindowState extends ConsumerState<OffiboxWindow>
   String? _imagePanelTitle;
   /// Calculatrice de marge (mot-clé « calculatrice de marge ») ouverte sous la barre.
   bool _showMarginCalculatorPanel = false;
+  /// Menu Academy / rechercher une formation (filtres S1 2027).
+  bool _showAcademySearchPanel = false;
   String _appVersion = '1.0.0';
   /// Date de fin de licence affichée à côté de « mis à jour le » (ex. « 25/03/2026 »). Null si pro ou non chargée.
   String? _licenseEndDate;
@@ -284,6 +288,14 @@ Future<void> _registerDeviceIfNeeded() async {
     _searchFocus.unfocus();
   }
 
+  void _openAcademySearchPanel() {
+    setState(() {
+      _clearBelowBarPanels();
+      expanded = true;
+      _showAcademySearchPanel = true;
+    });
+  }
+
   /// Efface tout le contenu affiché sous la barre (PDF, page web, XLS, Word, vidéos). N'appelle pas setState.
   void _clearBelowBarPanels() {
     _pdfPanelUrl = null;
@@ -296,6 +308,7 @@ Future<void> _registerDeviceIfNeeded() async {
     _imagePanelAssetPath = null;
     _imagePanelTitle = null;
     _showMarginCalculatorPanel = false;
+    _showAcademySearchPanel = false;
     _showYouTubePanel = false;
     _youtubeVideoUrl = null;
     _showTherapeuticVideoPanel = false;
@@ -507,6 +520,10 @@ void initState() {
     }
 
     _debounce = Timer(const Duration(milliseconds: 280), () {
+      if (isAcademySearchHubQuery(q)) {
+        _openAcademySearchPanel();
+        return;
+      }
       controller.filter(q, searchFilter: ref.read(searchFilterProvider));
 
       // Auto-ouverture du catalogue équipement (CERP) sous la barre — uniquement si CERP activé.
@@ -839,7 +856,8 @@ KeyEventResult _handleKey(
     final selected = ref.read(offiboxControllerProvider).selectedResult;
     if (selected?.source == SourceType.catalogue ||
         selected?.source == SourceType.keyword ||
-        selected?.source == SourceType.siteWeb) {
+        selected?.source == SourceType.siteWeb ||
+        selected?.source == SourceType.academieFormation) {
       return (screenWidth * 0.9).clamp(520.0, screenWidth * 0.95);
     }
     return screenWidth * 0.8;
@@ -854,7 +872,8 @@ KeyEventResult _handleKey(
     // Outils métier, sites web, catalogues : nombreux badges (wrap sur plusieurs lignes) → hauteur suffisante pour tout afficher.
     if (item.source == SourceType.keyword ||
         item.source == SourceType.siteWeb ||
-        item.source == SourceType.catalogue) {
+        item.source == SourceType.catalogue ||
+        item.source == SourceType.academieFormation) {
       return OffiboxWindowUI.barHeightExpandedWithBadges;
     }
     if (item.source == SourceType.annuaireSanteRpps) return OffiboxWindowUI.barHeightExpandedFourLines;
@@ -1257,6 +1276,10 @@ Widget build(BuildContext context) {
         final q = value.trim();
         if (q.isEmpty) return;
         final qLower = q.toLowerCase();
+        if (isAcademySearchHubQuery(q)) {
+          _openAcademySearchPanel();
+          return;
+        }
         if (qLower == 'calculatrice' && Platform.isWindows) {
           Process.start('calc.exe', []);
           return;
@@ -1724,7 +1747,8 @@ Widget build(BuildContext context) {
           if (expanded &&
               _hasQuery &&
               controller.selectedResult == null &&
-              !_showIdeasPanel)
+              !_showIdeasPanel &&
+              !_showAcademySearchPanel)
             Positioned(
               top: topYBelowExpandedBarXls,
               right: _rightMargin,
@@ -1793,6 +1817,15 @@ Widget build(BuildContext context) {
                                 _showMarginCalculatorPanel = true;
                               });
                               ref.read(offiboxControllerProvider).selectResult(item);
+                              _searchController.clear();
+                              _searchFocus.unfocus();
+                              return;
+                            }
+                            if (item.source == SourceType.keyword &&
+                                (isAcademySearchHubQuery(item.label) ||
+                                    isAcademySearchHubQuery(item.labelRaw) ||
+                                    isAcademySearchHubQuery(item.commentaire ?? ''))) {
+                              _openAcademySearchPanel();
                               _searchController.clear();
                               _searchFocus.unfocus();
                               return;
@@ -1918,6 +1951,26 @@ Widget build(BuildContext context) {
               child: MarginCalculatorPanel(
                 barWidth: _barWidth(context),
                 onClose: () => setState(() => _showMarginCalculatorPanel = false),
+              ),
+            ),
+          if (expanded && _showAcademySearchPanel)
+            Positioned(
+              top: topYBelowExpandedBarXls,
+              right: _rightMargin,
+              width: _barWidth(context),
+              child: AcademySearchPanel(
+                barWidth: _barWidth(context),
+                sessions: controller.allResults
+                    .where((r) => r.source == SourceType.academieFormation)
+                    .toList(),
+                onClose: () => setState(() => _showAcademySearchPanel = false),
+                onOpenUrl: _openHttpUrlInBelowBar,
+                onPick: (item) {
+                  ref.read(offiboxControllerProvider).selectResult(item);
+                  _searchController.clear();
+                  _searchFocus.unfocus();
+                  setState(() => _showAcademySearchPanel = false);
+                },
               ),
             ),
           if (expanded && (_pdfPanelUrl != null || (isPdfHitResult && selectedResult.catalogueUrl != null && !_hidePdfHitPanel)))

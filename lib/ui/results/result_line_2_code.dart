@@ -7,6 +7,7 @@ import 'package:offibox/data/cis_dispo_loader.dart';
 import 'package:offibox/data/generiques.dart';
 import 'package:offibox/models/search_result.dart';
 import 'package:offibox/models/source_type.dart';
+import 'package:offibox/ui/widgets/academie_formation_badges.dart';
 import 'package:offibox/ui/widgets/hover_pill_button.dart';
 import 'package:offibox/utils/open_url.dart';
 import 'package:offibox/constants/offibox_window_ui.dart';
@@ -345,6 +346,11 @@ class ResultLine2Code extends StatelessWidget {
   // 🏷️ Mots-clés : ligne 2 = HoverPill(s) col F/G, H/I, J/K, L/M, N/O, P/Q
   if (item.source == SourceType.keyword) {
     return (item.badge1Url ?? item.badge2Url ?? item.badge3Url ?? item.badge4Url ?? item.badge5Url ?? item.badge6Url ?? item.url)?.trim().isNotEmpty ?? false;
+  }
+
+  // 🎓 Académie : Plus d’infos (PDF) + Je m’inscris
+  if (item.source == SourceType.academieFormation) {
+    return true;
   }
 
   // 📋 Codes actes : pas de ligne 2 (tout en ligne 1 : Code — Libellé — Tarif)
@@ -813,6 +819,32 @@ Widget build(BuildContext context) {
         ),
       );
     }
+  }
+
+  // ─────────────────────────────
+  // 🎓 Académie — ligne 2 : Plus d’infos (PDF) + Je m’inscris (rouge)
+  // ─────────────────────────────
+  if (item.source == SourceType.academieFormation) {
+    final badges = academieFormationBadgeRow(
+      item: item,
+      onOpenUrl: (u) {
+        if (onOpenUrl != null) {
+          onOpenUrl!(u);
+        } else {
+          openUrl(u);
+        }
+      },
+    );
+    if (badges.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: resultLineGap),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: badges,
+      ),
+    );
   }
 
   // ─────────────────────────────

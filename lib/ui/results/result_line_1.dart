@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:offibox/data/bdpm_labels_loader.dart';
+import 'package:offibox/data/formations_academie_parser.dart';
 import 'package:offibox/data/generiques.dart';
 import 'package:offibox/models/search_result.dart';
 import 'package:offibox/models/source_type.dart';
@@ -489,6 +490,26 @@ class ResultLine1 extends StatelessWidget {
         return spans;
       }
 
+      // 🎓 Académie — Nom, Ville, Date, Type, Horaires, Durée
+      if (item.source == SourceType.academieFormation) {
+        spans.add(academieFormationBadgeSpan());
+        spans.add(const TextSpan(text: ' '));
+        final line1 = academieFormationLine1Text(item);
+        if (line1.isNotEmpty) {
+          spans.addAll(
+            highlightText(
+              context: context,
+              text: line1,
+              searchQuery: query,
+              italic: isDisabled,
+              forceGrey: isDisabled,
+              disableBold: false,
+            ),
+          );
+        }
+        return spans;
+      }
+
       // 🏷️ Mots-clés — en liste : uniquement common span ; en barre : badge + libellé + logo + lien
       if (item.source == SourceType.keyword) {
         if (!scaleDownToFitLine1) {
@@ -819,7 +840,7 @@ class ResultLine1 extends StatelessWidget {
             ),
           );
         }
-      } else if (item.source != SourceType.keyword && item.source != SourceType.catalogue && item.source != SourceType.siteWeb && item.source != SourceType.codesActes && item.source != SourceType.pharmacovigilance && item.source != SourceType.centresAntiPoison && item.source != SourceType.chu && item.source != SourceType.ceipAddictovigilance && item.source != SourceType.annuaireSanteRpps) {
+      } else if (item.source != SourceType.keyword && item.source != SourceType.catalogue && item.source != SourceType.siteWeb && item.source != SourceType.codesActes && item.source != SourceType.pharmacovigilance && item.source != SourceType.centresAntiPoison && item.source != SourceType.chu && item.source != SourceType.ceipAddictovigilance && item.source != SourceType.annuaireSanteRpps && item.source != SourceType.academieFormation) {
         String cleanLabel = cleanLabelLine1(label);
         if (item.source == SourceType.amc) {
           cleanLabel = cleanLabel.replaceFirst(

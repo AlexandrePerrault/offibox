@@ -17,6 +17,7 @@ import 'laboratoires_parser.dart';
 import 'pharmacovigilance_parser.dart';
 import 'pansements_parser.dart';
 import 'veto_parser.dart';
+import 'formations_academie_parser.dart';
 import 'search_result_mapper.dart' as mapper;
 String normalizeAmoLabel(String label) {
   return label
@@ -106,6 +107,10 @@ Future<List<SearchResult>> loadExtraData() async {
       if (kDebugMode) debugPrint('[Offibox] CEIP-A: $e');
       return <SearchResult>[];
     }),
+    parseAcademieFormations().catchError((Object e, StackTrace _) {
+      if (kDebugMode) debugPrint('[Offibox] Formations Académie: $e');
+      return <SearchResult>[];
+    }),
   ]);
 
   try {
@@ -153,6 +158,10 @@ Future<List<SearchResult>> loadExtraData() async {
 
   try {
     results.addAll(extra[9] as List<SearchResult>);
+  } catch (_) {}
+
+  try {
+    results.addAll(extra[10] as List<SearchResult>);
   } catch (_) {}
 
   // ─────────────────────────

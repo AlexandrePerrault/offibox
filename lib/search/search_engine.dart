@@ -105,6 +105,16 @@ class SearchEngine {
           _indexByFirst3.putIfAbsent(wordKey, () => {}).add(r);
         }
       }
+      if (r.source == SourceType.academieFormation) {
+        final extra = r.labelRaw.split(RegExp(r'[\s,;]+'));
+        for (final w in extra) {
+          final n = _normalize(w);
+          if (n.length >= 3) {
+            final wordKey = n.substring(0, 3);
+            _indexByFirst3.putIfAbsent(wordKey, () => {}).add(r);
+          }
+        }
+      }
 
 if (r.source == SourceType.lpp) {
   final lpp = r.labelNorm.replaceAll(RegExp(r'[^0-9]'), '');
@@ -491,6 +501,16 @@ Iterable<SearchResult> searchStream(String rawQuery) sync* {
     return true;
   }
 
+  if (r.source == SourceType.academieFormation) {
+    final fullText = _normalize(
+      '${r.labelRaw} ${r.laboratory} ${r.commentaire ?? ''} ${r.groupLabel ?? ''}',
+    );
+    for (final t in tokens) {
+      if (!fullText.contains(t)) return false;
+    }
+    return true;
+  }
+
   // =================================================
   // 🔁 FALLBACK GÉNÉRIQUE
   // =================================================
@@ -621,7 +641,8 @@ Iterable<SearchResult> searchStream(String rawQuery) sync* {
 
     switch (r.source) {
       case SourceType.keyword:
-        return -100; // 1. Outils métier
+      case SourceType.academieFormation:
+        return -100; // 1. Outils métier / Académie
       case SourceType.siteWeb:
         return -95;  // 2. Sites web
       case SourceType.codesActes:
@@ -696,7 +717,9 @@ Iterable<SearchResult> searchStream(String rawQuery) sync* {
     }
 
     // Bonus spécial pour sites web et mots clés s'ils contiennent la requête dans leur commentaire (colonne 1 visible)
-    if (r.source == SourceType.siteWeb || r.source == SourceType.keyword) {
+    if (r.source == SourceType.siteWeb ||
+        r.source == SourceType.keyword ||
+        r.source == SourceType.academieFormation) {
       final commentaireNorm = _normalize(r.commentaire ?? '');
       if (commentaireNorm.isNotEmpty) {
         bool allMatch = true;

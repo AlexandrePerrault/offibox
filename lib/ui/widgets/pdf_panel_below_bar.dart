@@ -64,6 +64,15 @@ class _PdfPanelBelowBarState extends State<PdfPanelBelowBar> {
   double get _panelHeight => widget.barWidth * 9 / 16;
   double get _totalHeight => _panelHeight;
 
+  static String _pdfUrlWithoutFragment(String url) => url.split('#').first;
+
+  static int? _pdfPageFromUrl(String url) {
+    final frag = Uri.tryParse(url)?.fragment ?? '';
+    final m = RegExp(r'page=(\d+)').firstMatch(frag);
+    if (m == null) return null;
+    return int.tryParse(m.group(1)!);
+  }
+
   static const Duration _fadeDuration = Duration(milliseconds: 350);
 
   /// Déduplique les matches : une seule occurrence par (page, position de début) pour éviter "2 résultats" pour un seul mot.
@@ -87,7 +96,7 @@ class _PdfPanelBelowBarState extends State<PdfPanelBelowBar> {
     super.initState();
     if (_cartEnabled) _cartNotifier = CatalogueCartNotifier();
     _pdfFileFuture = PdfCacheService.getCachedPdf(
-      pdfUrl: widget.pdfUrl,
+      pdfUrl: _pdfUrlWithoutFragment(widget.pdfUrl),
       laboratory: widget.laboratory.isEmpty ? 'document' : widget.laboratory,
       allowLarge: _cartEnabled,
     );
@@ -108,7 +117,7 @@ class _PdfPanelBelowBarState extends State<PdfPanelBelowBar> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.pdfUrl != widget.pdfUrl) {
       _pdfFileFuture = PdfCacheService.getCachedPdf(
-        pdfUrl: widget.pdfUrl,
+        pdfUrl: _pdfUrlWithoutFragment(widget.pdfUrl),
         laboratory: widget.laboratory.isEmpty ? 'document' : widget.laboratory,
         allowLarge: _cartEnabled,
       );
@@ -724,6 +733,10 @@ class _PdfPanelBelowBarState extends State<PdfPanelBelowBar> {
                                       onViewerReady: (_, __) {
                                         if (_textSearcher != null) return;
                                         _textSearcher = PdfTextSearcher(_controller)..addListener(_onSearchUpdate);
+                                        final page = _pdfPageFromUrl(widget.pdfUrl);
+                                        if (page != null && page > 0) {
+                                          _controller.goToPage(pageNumber: page);
+                                        }
                                         setState(() {});
                                       },
                                     ),

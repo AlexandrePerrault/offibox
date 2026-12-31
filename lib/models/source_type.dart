@@ -20,6 +20,9 @@ enum SourceType {
   ceipAddictovigilance,
   annuaireSanteRpps,
   codesActes,
+
+  /// Sessions Académie CERP BA (formations_academie_s1_2027.csv).
+  academieFormation,
 }
 
 extension SourceTypePriority on SourceType {
@@ -30,6 +33,7 @@ extension SourceTypePriority on SourceType {
       case SourceType.keyword:
       case SourceType.siteWeb:
       case SourceType.codesActes:
+      case SourceType.academieFormation:
         return 1;
       case SourceType.dm:
         return 2;

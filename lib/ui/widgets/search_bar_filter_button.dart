@@ -313,6 +313,8 @@ class _FilterPanelState extends State<_FilterPanel> {
         return 'AMO';
       case SourceType.keyword:
         return 'Outils métier';
+      case SourceType.academieFormation:
+        return 'Académie';
       case SourceType.codesActes:
         return 'Codes actes';
       case SourceType.siteWeb:

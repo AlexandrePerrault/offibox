@@ -1283,9 +1283,10 @@ int resultPriority(SearchResult r) {
     case SourceType.catalogue:
       return 600;
 
-    // 🏷️ Mots-clés / Sites web
+    // 🏷️ Mots-clés / Sites web / Académie
     case SourceType.keyword:
     case SourceType.siteWeb:
+    case SourceType.academieFormation:
       return 550;
 
     // 🏥 MUTUELLES
