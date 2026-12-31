@@ -34,10 +34,18 @@ excel_row;Nom;Ville;Date;Type;Horaires;Duree;Agence;col_H_inscription;pdf_page
     expect(isAcademySearchHubQuery('vaccination'), isFalse);
   });
 
-  test('pdf url constante + fragment', () {
-    expect(academieCataloguePdfUrlForPage(null), endsWith('#page=3'));
-    expect(academieCataloguePdfUrlForPage(0), endsWith('#page=3'));
-    expect(academieCataloguePdfUrlForPage(45), endsWith('#page=45'));
-    expect(kAcademieCatalogueS12027PdfUrl.contains('.pdf'), isTrue);
+  test('pdf url constante + fragment après le token', () {
+    const firebase =
+        'https://firebasestorage.googleapis.com/v0/b/offibox-prod.firebasestorage.app/o/academie%20CERP%2F2027%2FCatalogue%20formation%20Academie%201er%20semestre%202027_compressed.pdf?alt=media&token=91cb7fe2-96ce-466b-8299-ebecaa8a550b';
+    expect(kAcademieCatalogueS12027PdfUrl, firebase);
+    expect(academieCataloguePdfUrlForPage(null), '$firebase#page=3');
+    expect(academieCataloguePdfUrlForPage(0), '$firebase#page=3');
+    expect(academieCataloguePdfUrlForPage(45), '$firebase#page=45');
+    expect(academieCataloguePdfUrlForPage(38).contains('token='), isTrue);
+    expect(academieCataloguePdfUrlForPage(38).contains('?alt=media&token='), isTrue);
+    expect(
+      academieCataloguePdfUrlForPage(38).indexOf('#page=38'),
+      greaterThan(academieCataloguePdfUrlForPage(38).indexOf('token=')),
+    );
   });
 }

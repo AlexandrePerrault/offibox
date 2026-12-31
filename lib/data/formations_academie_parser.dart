@@ -6,11 +6,10 @@ import 'package:offibox/models/source_type.dart';
 import 'data_sources.dart';
 import 'offiboxdata_fetch.dart';
 
-/// Catalogue PDF S1 2027 (fichier compressé).
-/// Remplacer par l’URL Firebase tokenisée fournie par Alexandre (`?alt=media&token=`).
-/// Le fragment `#page=` est ajouté par [academieCataloguePdfUrlForPage].
+/// Catalogue PDF S1 2027 (fichier compressé, Firebase).
+/// Le fragment `#page=` est ajouté par [academieCataloguePdfUrlForPage] **après** le query string (`token`).
 const String kAcademieCatalogueS12027PdfUrl =
-    'https://firebasestorage.googleapis.com/v0/b/offibox-prod.firebasestorage.app/o/academie%20CERP%2F2027%2FCatalogue-formation-Academie-1er-semestre-2027-compresse.pdf?alt=media';
+    'https://firebasestorage.googleapis.com/v0/b/offibox-prod.firebasestorage.app/o/academie%20CERP%2F2027%2FCatalogue%20formation%20Academie%201er%20semestre%202027_compressed.pdf?alt=media&token=91cb7fe2-96ce-466b-8299-ebecaa8a550b';
 
 const int kAcademieCatalogueDefaultPdfPage = 3;
 
