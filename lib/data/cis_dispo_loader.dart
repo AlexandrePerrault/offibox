@@ -1,7 +1,9 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:offibox/data/ansm_actualite_fiche_overlay.dart';
 import 'package:offibox/data/data_sources.dart';
+import 'package:offibox/services/ansm_statuts_csv_service.dart';
 
 /// Info ANSM pour un CIS (rupture, tension, remise à disposition).
 class AnsmStatutInfo {
@@ -46,10 +48,69 @@ bool _isDateWithinTwoMonths(String dateStr) {
   return !d.isBefore(twoMonthsAgo);
 }
 
+class _BdpmDispoParse {
+  const _BdpmDispoParse({
+    required this.inWindow,
+    required this.cisBySlug,
+  });
+
+  final Map<String, AnsmStatutInfo> inWindow;
+  final Map<String, String> cisBySlug;
+}
+
+_BdpmDispoParse _parseBdpmDispoSpecBody(String body) {
+  final lines = body.split(RegExp(r'\r?\n'));
+  final sep = body.contains('\t') ? '\t' : ',';
+  final map = <String, AnsmStatutInfo>{};
+  final cisBySlug = <String, String>{};
+
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i].trim();
+    if (line.isEmpty) continue;
+
+    final parts =
+        line.split(sep).map((e) => e.replaceAll('"', '').trim()).toList();
+    if (parts.length < 6) continue;
+
+    final cisRaw = parts[0].replaceAll(RegExp(r'\D'), '').trim();
+    if (cisRaw.isEmpty) continue;
+
+    final url = parts.length > 7 ? parts[7].trim() : '';
+    final slug = ansmMedicamentsUrlSlug(url);
+    if (slug.isNotEmpty) {
+      cisBySlug.putIfAbsent(slug, () => cisRaw);
+    }
+
+    final dateMaj = parts.length > 5 ? parts[5] : '';
+    if (!_isDateWithinTwoMonths(dateMaj)) continue;
+    if (map.containsKey(cisRaw)) continue;
+
+    final libelle = parts.length > 3 ? _normalizeLibelle(parts[3]) : '';
+    final dateRemise = parts.length > 6 ? parts[6].trim() : '';
+    final isRemise = libelle.toLowerCase().contains('remis') &&
+        libelle.toLowerCase().contains('disposition');
+
+    map[cisRaw] = AnsmStatutInfo(
+      dateMaj: dateMaj,
+      dateRemise: dateRemise,
+      libelle: libelle,
+      url: url.isNotEmpty ? url : 'https://ansm.sante.fr/',
+      isRemise: isRemise,
+    );
+  }
+
+  return _BdpmDispoParse(inWindow: map, cisBySlug: cisBySlug);
+}
+
 /// Charge la map CIS → AnsmStatutInfo depuis le fichier officiel CIS_CIP_Dispo_Spec.txt (BDPM).
 /// Ne garde que les lignes dont la date MAJ (col F, index 5) est < 2 mois (ruptures, tension, remises récentes).
 /// Séparateur : tabulation ou virgule. Col 0=CIS, 3=libellé, 5=date MAJ, 6=date remise, 7=URL.
 Future<Map<String, AnsmStatutInfo>?> loadAnsmStatutsByCisFromBdpmTxt() async {
+  final parsed = await _loadBdpmDispoSpec();
+  return parsed?.inWindow;
+}
+
+Future<_BdpmDispoParse?> _loadBdpmDispoSpec() async {
   try {
     final res = await http.get(Uri.parse(CIS_CIP_DISPO_SPEC_BDPM_TXT_URL))
         .timeout(const Duration(seconds: 45));
@@ -64,52 +125,31 @@ Future<Map<String, AnsmStatutInfo>?> loadAnsmStatutsByCisFromBdpmTxt() async {
     if (body.contains('\uFFFD')) {
       body = latin1.decode(res.bodyBytes);
     }
-
-    final lines = body.split(RegExp(r'\r?\n'));
-    final sep = body.contains('\t') ? '\t' : ',';
-    final map = <String, AnsmStatutInfo>{};
-
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i].trim();
-      if (line.isEmpty) continue;
-
-      final parts = line.split(sep).map((e) => e.replaceAll('"', '').trim()).toList();
-      if (parts.length < 6) continue;
-
-      final dateMaj = parts.length > 5 ? parts[5] : '';
-      if (!_isDateWithinTwoMonths(dateMaj)) continue;
-
-      final cisRaw = parts[0].replaceAll(RegExp(r'\D'), '').trim();
-      if (cisRaw.isEmpty) continue;
-      if (map.containsKey(cisRaw)) continue;
-
-      final libelle = parts.length > 3 ? _normalizeLibelle(parts[3]) : '';
-      final dateRemise = parts.length > 6 ? parts[6].trim() : '';
-      final url = parts.length > 7 ? parts[7].trim() : '';
-      final isRemise = libelle.toLowerCase().contains('remis') &&
-          libelle.toLowerCase().contains('disposition');
-
-      map[cisRaw] = AnsmStatutInfo(
-        dateMaj: dateMaj,
-        dateRemise: dateRemise,
-        libelle: libelle,
-        url: url.isNotEmpty ? url : 'https://ansm.sante.fr/',
-        isRemise: isRemise,
-      );
-    }
-
-    return map;
+    return _parseBdpmDispoSpecBody(body);
   } catch (_) {
     return null;
   }
 }
 
-/// Charge la map CIS → AnsmStatutInfo : d'abord depuis le fichier officiel CIS_CIP_Dispo_Spec.txt (ruptures/tension/remises < 2 mois), sinon fallback statutsANSM.csv.
-/// Premier enregistrement par CIS conservé.
-Future<Map<String, AnsmStatutInfo>> loadAnsmStatutsByCis() async {
-  final fromTxt = await loadAnsmStatutsByCisFromBdpmTxt();
-  if (fromTxt != null && fromTxt.isNotEmpty) return fromTxt;
+Map<String, String> _cisBySlugFromStatutsCsv(String body) {
+  final cisBySlug = <String, String>{};
+  for (final line in body.split(RegExp(r'\r?\n'))) {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) continue;
+    final parts = _parseCsvLine(trimmed);
+    if (parts.length < 8) continue;
+    final cisRaw = parts[0].replaceAll(RegExp(r'\D'), '').trim();
+    if (cisRaw.isEmpty) continue;
+    final url = parts.sublist(7).join(',').trim();
+    final slug = ansmMedicamentsUrlSlug(url);
+    if (slug.isNotEmpty) {
+      cisBySlug.putIfAbsent(slug, () => cisRaw);
+    }
+  }
+  return cisBySlug;
+}
 
+Future<Map<String, AnsmStatutInfo>> _loadAnsmStatutsByCisFromCsv() async {
   final res = await http.get(Uri.parse(STATUTS_ANSM_URL));
   if (res.statusCode != 200) return {};
 
@@ -144,6 +184,39 @@ Future<Map<String, AnsmStatutInfo>> loadAnsmStatutsByCis() async {
     );
   }
 
+  return map;
+}
+
+/// Charge la map CIS → AnsmStatutInfo : BDPM (fenêtre 60 j) puis overlay Actualité ANSM HTML.
+/// Premier enregistrement BDPM par CIS conservé ; l'Actualité écrase le CIS correspondant.
+Future<Map<String, AnsmStatutInfo>> loadAnsmStatutsByCis() async {
+  final parsed = await _loadBdpmDispoSpec();
+  final map = <String, AnsmStatutInfo>{};
+  final cisBySlug = <String, String>{};
+  if (parsed != null) {
+    map.addAll(parsed.inWindow);
+    cisBySlug.addAll(parsed.cisBySlug);
+  }
+  if (map.isEmpty) {
+    map.addAll(await _loadAnsmStatutsByCisFromCsv());
+  }
+  try {
+    final csvRes = await http.get(Uri.parse(STATUTS_ANSM_URL));
+    if (csvRes.statusCode == 200) {
+      final fromCsv = _cisBySlugFromStatutsCsv(csvRes.body);
+      for (final e in fromCsv.entries) {
+        cisBySlug.putIfAbsent(e.key, () => e.value);
+      }
+    }
+  } catch (_) {}
+  try {
+    final items = await AnsmStatutsCsvService.fetchAllStatuts(maxCount: 400);
+    overlayAnsmActualiteOnCisMap(
+      target: map,
+      actualiteItems: items,
+      cisByUrlSlug: cisBySlug,
+    );
+  } catch (_) {}
   return map;
 }
 

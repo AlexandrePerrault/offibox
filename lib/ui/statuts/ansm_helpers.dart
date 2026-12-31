@@ -9,6 +9,9 @@ Color ansmColor(String statut) {
   final s = statut.toLowerCase();
   if (s.contains('rupture')) return Colors.red;
   if (s.contains('tension')) return Colors.orange;
+  if (s.contains('arrêt') || s.contains('arret')) {
+    return const Color(0xFF616161);
+  }
   return Colors.green;
 }
 
@@ -16,14 +19,18 @@ String ansmEmoji(String statut) {
   final s = statut.toLowerCase();
   if (s.contains('rupture')) return '🔴';
   if (s.contains('tension')) return '🟠';
+  if (s.contains('arrêt') || s.contains('arret')) return '⚫';
   return '🟢';
 }
 
-/// Libellé court pour le badge (Tension, Rupture, Remis à disposition).
+/// Libellé court pour le badge (Tension, Rupture, Arrêt, Remis à disposition).
 String ansmLabel(String statut) {
   final s = statut.toLowerCase();
   if (s.contains('rupture')) return 'Rupture';
   if (s.contains('tension')) return 'Tension d\'approvisionnement';
+  if (s.contains('arrêt') || s.contains('arret')) {
+    return 'Arrêt de commercialisation';
+  }
   return 'Remis à disposition';
 }
 
